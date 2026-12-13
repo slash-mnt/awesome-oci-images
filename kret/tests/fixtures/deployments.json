@@ -1,0 +1,124 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "preview-a",
+        "uid": "Deployment-team-a-preview-a",
+        "creationTimestamp": "2026-12-25T00:00:00Z",
+        "namespace": "team-a",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "72h"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "preview-b",
+        "uid": "Deployment-team-a-preview-b",
+        "creationTimestamp": "2026-12-30T00:00:00Z",
+        "namespace": "team-a",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "7d"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "extended",
+        "uid": "Deployment-team-a-extended",
+        "creationTimestamp": "2026-12-01T00:00:00Z",
+        "namespace": "team-a",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "1d"
+        },
+        "annotations": {
+          "kret.slash-mnt.com/ttl-start": "2026-12-31T12:00:00Z"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "bad-ttl",
+        "uid": "Deployment-team-a-bad-ttl",
+        "creationTimestamp": "2026-12-01T00:00:00Z",
+        "namespace": "team-a",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "3x"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "bad-date",
+        "uid": "Deployment-team-a-bad-date",
+        "creationTimestamp": "2026-12-01T00:00:00Z",
+        "namespace": "team-a",
+        "labels": {
+          "kret.slash-mnt.com/expires": "2026-13-45"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "both",
+        "uid": "Deployment-team-b-both",
+        "creationTimestamp": "2026-12-20T00:00:00Z",
+        "namespace": "team-b",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "30d",
+          "kret.slash-mnt.com/expires": "2026-12-31"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "fail-me",
+        "uid": "Deployment-team-b-fail-me",
+        "creationTimestamp": "2026-01-01T00:00:00Z",
+        "namespace": "team-b",
+        "labels": {
+          "kret.slash-mnt.com/expires": "2026-06-01"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "system",
+        "uid": "Deployment-kube-system-system",
+        "creationTimestamp": "2026-01-01T00:00:00Z",
+        "namespace": "kube-system",
+        "labels": {
+          "kret.slash-mnt.com/ttl": "1s"
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "unlabeled",
+        "uid": "Deployment-team-a-unlabeled",
+        "creationTimestamp": "2026-01-01T00:00:00Z",
+        "namespace": "team-a"
+      }
+    }
+  ]
+}
