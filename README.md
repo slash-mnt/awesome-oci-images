@@ -77,8 +77,13 @@ Replace `<image-name>` and `<tag>` with the specific image and version you need.
 
 Images may be published with the following tag strategies:
 
-* `latest` — the most recent non-breaking build
-* `vX.Y.Z` — strict version tags for reproducible workflows
+* `latest` — the most recent release
+* `X.Y.Z` — the release version; **rebuilt in place** when security fixes are available
+* `X.Y.Z-YYYYMMDD` — immutable tag of one specific build, for frozen workflows
+
+Images are released by pushing a git tag `<image>-<version>` (e.g. `krar-2.0.0`).
+The latest release of each image is re-scanned daily and rebuilt automatically
+when a fix exists for a critical or high vulnerability: see [SECURITY.md](SECURITY.md).
 
 Refer to the image folder or published registry for available tags.
 
@@ -104,11 +109,9 @@ Please ensure your images:
 
 ## Security
 
-If you discover vulnerabilities or security issues:
-
-1. Create an issue describing the problem
-2. Avoid disclosing sensitive details publicly
-3. Optionally open a pull request with a fix
+Every image is scanned before being published, and published images are
+re-scanned and rebuilt continuously. See [SECURITY.md](SECURITY.md) for the
+process and for how to report a vulnerability privately.
 
 Images should adhere to security best practices, and maintainers will address any confirmed issues promptly.
 

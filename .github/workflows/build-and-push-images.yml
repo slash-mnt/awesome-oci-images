@@ -1,9 +1,25 @@
 name: Build and push OCI images
 
+# Scan with Trivy before push. Tag "<image>-<version>": release.
+# Input "tag": rebuild a release. Pull request: build and scan only.
+
 on:
   push:
     tags:
-      - '*'   # Trigger on every tag
+      - '*-*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to rebuild, e.g. krar-2.0.0'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to rebuild, e.g. krar-2.0.0'
+        required: true
+        type: string
 
 permissions:
   contents: read           # required by actions/checkout
@@ -12,168 +28,223 @@ permissions:
 env:
   REGISTRY: docker.io
   NAMESPACE: slashmnt
+  TRIVY_VERSION: v0.77.0
+  # Blocking severities (fixable only).
+  GATE_SEVERITIES: CRITICAL,HIGH
 
 jobs:
   meta:
-    name: Extract metadata from tag
+    name: Resolve images to build
     runs-on: ubuntu-latest
     outputs:
-      image: ${{ steps.meta.outputs.image }}
-      version: ${{ steps.meta.outputs.version }}
-      is_latest: ${{ steps.latest.outputs.is_latest }}
-      highest: ${{ steps.latest.outputs.highest }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+      push: ${{ steps.meta.outputs.push }}
 
     steps:
       - name: Checkout repository (full history for tags)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Extract image name and version from tag
+      - name: Resolve image, version, ref and tags
         id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          TAG="${GITHUB_REF_NAME}"   # e.g. "krar-1.0.0"
-          IMAGE="${TAG%%-*}"         # before the first "-" => "krar"
-          VERSION="${TAG#*-}"        # after the first "-"  => "1.0.0"
+          set -euo pipefail
+          git fetch --tags --force
 
-          if [[ -z "${IMAGE}" || -z "${VERSION}" || "${IMAGE}" == "${VERSION}" ]]; then
-            echo "ERROR: Tag '${TAG}' must match the format '<image>-<version>', e.g. 'krar-1.0.0'."
+          entry() {
+            local tag="$1" image version highest is_latest
+            image="${tag%%-*}"
+            version="${tag#*-}"
+            if [[ -z "${image}" || -z "${version}" || "${image}" == "${tag}" ]]; then
+              echo "ERROR: Tag '${tag}' must match '<image>-<version>', e.g. 'krar-2.0.0'." >&2
+              exit 1
+            fi
+            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              echo "ERROR: tag '${tag}' does not exist." >&2
+              exit 1
+            fi
+            highest=$(git tag --list "${image}-*" | sed "s/^${image}-//" | sort -V | tail -n1)
+            is_latest=false
+            [[ "${version}" == "${highest}" ]] && is_latest=true
+            echo "Tag ${tag}: image=${image} version=${version} highest=${highest} latest=${is_latest}" >&2
+            jq -cn --arg image "${image}" --arg version "${version}" --arg ref "refs/tags/${tag}" \
+              --argjson latest "${is_latest}" \
+              '{image:$image, version:$version, ref:$ref, latest:$latest}'
+          }
+
+          # workflow_call inherits the caller's event_name.
+          if [[ -n "${INPUT_TAG}" ]]; then
+            MATRIX="[$(entry "${INPUT_TAG}")]"
+            PUSH=true
+          elif [[ "${EVENT}" == "push" ]]; then
+            MATRIX="[$(entry "${GITHUB_REF_NAME}")]"
+            PUSH=true
+          elif [[ "${EVENT}" == "pull_request" ]]; then
+            CHANGED=$(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")
+            if grep -qx '.github/workflows/build-and-push-images.yml' <<<"${CHANGED}"; then
+              # Pipeline changed: test every image.
+              DIRS=$(ls -d */ | tr -d /)
+            else
+              DIRS=$(cut -d/ -f1 <<<"${CHANGED}" | sort -u)
+            fi
+            MATRIX=$(for dir in ${DIRS}; do if [[ -f "${dir}/Containerfile" ]]; then echo "${dir}"; fi; done \
+              | jq -R . | jq -cs --arg ref "${HEAD_SHA}" \
+                'map({image:., version:"pr", ref:$ref, latest:false})')
+            PUSH=false
+          else
+            echo "ERROR: unsupported event '${EVENT}' without a tag input." >&2
             exit 1
           fi
 
-          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "push=${PUSH}" >> "$GITHUB_OUTPUT"
+          echo "Matrix: ${MATRIX}"
 
-          echo "Tag detected:"
-          echo "  Image: ${IMAGE}"
-          echo "  Version: ${VERSION}"
-
-      - name: Determine if this version is semantically the latest
-        id: latest
-        run: |
-          git fetch --tags --force
-
-          IMAGE="${{ steps.meta.outputs.image }}"
-          VERSION="${{ steps.meta.outputs.version }}"
-          PREFIX="${IMAGE}-"
-
-          echo "Detecting highest version for image '${IMAGE}'."
-
-          TAGS=$(git tag --list "${PREFIX}*")
-
-          if [[ -z "${TAGS}" ]]; then
-            echo "No previous tags found for ${IMAGE}; this is the latest version."
-            echo "is_latest=true" >> "$GITHUB_OUTPUT"
-            echo "highest=${VERSION}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          VERSIONS=$(printf '%s\n' ${TAGS} | sed "s/^${PREFIX}//")
-          HIGHEST=$(printf '%s\n' ${VERSIONS} | sort -V | tail -n1)
-
-          echo "highest=${HIGHEST}" >> "$GITHUB_OUTPUT"
-
-          if [[ "${VERSION}" == "${HIGHEST}" ]]; then
-            echo "This version matches the highest version: it is latest."
-            echo "is_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "This version is not the highest: it is not latest."
-            echo "is_latest=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          echo "Current: ${VERSION}, Highest: ${HIGHEST}"
-
-  build-and-push:
-    name: Build and push multi-arch image
+  build-scan-push:
+    name: Build, scan and push ${{ matrix.image }}:${{ matrix.version }}
     runs-on: ubuntu-latest
     needs: meta
+    if: needs.meta.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.meta.outputs.matrix) }}
+    concurrency:
+      group: build-${{ matrix.image }}-${{ matrix.version }}
+      cancel-in-progress: false
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout ${{ matrix.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
 
       - name: Check that Containerfile exists
         run: |
-          IMAGE="${{ needs.meta.outputs.image }}"
-          if [[ ! -f "${IMAGE}/Containerfile" ]]; then
-            echo "ERROR: Containerfile not found for image '${IMAGE}' (${IMAGE}/Containerfile)."
+          if [[ ! -f "${{ matrix.image }}/Containerfile" ]]; then
+            echo "ERROR: Containerfile not found (${{ matrix.image }}/Containerfile)."
             exit 1
           fi
-          echo "Containerfile found for ${IMAGE}."
+
+      - name: Compute tags
+        id: tags
+        run: |
+          set -euo pipefail
+          REPO="${NAMESPACE}/${{ matrix.image }}"
+          VERSION="${{ matrix.version }}"
+          # X.Y.Z is rebuilt in place; X.Y.Z-YYYYMMDD is immutable.
+          TAGS="${REPO}:${VERSION}"$'\n'"${REPO}:${VERSION}-$(date -u +%Y%m%d)"
+          if [[ "${{ matrix.latest }}" == "true" ]]; then
+            TAGS+=$'\n'"${REPO}:latest"
+          fi
+          {
+            echo "local=${REPO}:scan"
+            echo "revision=$(git rev-parse HEAD)"
+            echo "tags<<EOF"
+            echo "${TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tags:"; echo "${TAGS}"
+
+      - name: Set up QEMU (arm64 builds)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Local amd64 build for scanning.
+      - name: Build image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.image }}
+          file: ./${{ matrix.image }}/Containerfile
+          pull: true
+          no-cache: true
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ${{ steps.tags.outputs.local }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      # Security gate.
+      - name: Scan image with Trivy (gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: ${{ steps.tags.outputs.local }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: ${{ env.GATE_SEVERITIES }}
+          ignore-unfixed: true
+          format: table
+          exit-code: '1'
+          trivyignores: ${{ hashFiles(format('{0}/.trivyignore', matrix.image)) != '' && format('{0}/.trivyignore', matrix.image) || '' }}
+
+      - name: Generate SARIF report
+        if: always() && steps.tags.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          skip-setup-trivy: true
+          image-ref: ${{ steps.tags.outputs.local }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH,MEDIUM
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+
+      - name: Upload Trivy results to GitHub Security
+        if: always() && hashFiles(format('trivy-{0}.sarif', matrix.image)) != '' && github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-build-${{ matrix.image }}
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        if: needs.meta.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push multi-arch image
-        uses: docker/build-push-action@v6
+        if: needs.meta.outputs.push == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ./${{ needs.meta.outputs.image }}
-          file: ./${{ needs.meta.outputs.image }}/Containerfile
+          context: ./${{ matrix.image }}
+          file: ./${{ matrix.image }}/Containerfile
+          pull: true
           push: true
           sbom: true
-          provenance: true
-          attests: type=sbom,generator=docker/scout-sbom-indexer:latest
+          provenance: mode=max
           platforms: linux/amd64,linux/arm64
-          tags: |
-            ${{ env.NAMESPACE }}/${{ needs.meta.outputs.image }}:${{ needs.meta.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.tags.outputs.revision }}
+            org.opencontainers.image.version=${{ matrix.version }}
 
-      - name: Tag image as latest (semantic version)
-        if: needs.meta.outputs.is_latest == 'true'
-        run: |
-          IMAGE="${{ needs.meta.outputs.image }}"
-          VERSION="${{ needs.meta.outputs.version }}"
-
-          echo "Tagging ${IMAGE}:${VERSION} as latest (semantic highest)."
-
-          docker buildx imagetools create \
-            -t ${{ env.NAMESPACE }}/${IMAGE}:latest \
-            ${{ env.NAMESPACE }}/${IMAGE}:${VERSION}
-
-  sbom:
-    name: Generate SBOM
-    runs-on: ubuntu-latest
-    needs:
-      - meta
-      - build-and-push
-
-    steps:
       - name: Generate SBOM
-        uses: anchore/sbom-action@v0.19.0
+        if: needs.meta.outputs.push == 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ${{ env.NAMESPACE }}/${{ needs.meta.outputs.image }}:${{ needs.meta.outputs.version }}
-          output-file: sbom-${{ needs.meta.outputs.image }}-${{ needs.meta.outputs.version }}.spdx.json
+          image: ${{ env.NAMESPACE }}/${{ matrix.image }}:${{ matrix.version }}
+          output-file: sbom-${{ matrix.image }}-${{ matrix.version }}.spdx.json
+          upload-artifact: false
 
       - name: Upload SBOM as artifact
-        uses: actions/upload-artifact@v4
+        if: needs.meta.outputs.push == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sbom-${{ needs.meta.outputs.image }}-${{ needs.meta.outputs.version }}
-          path: sbom-${{ needs.meta.outputs.image }}-${{ needs.meta.outputs.version }}.spdx.json
-
-  security-scan:
-    name: Security scan with Trivy
-    runs-on: ubuntu-latest
-    needs:
-      - meta
-      - build-and-push
-
-    steps:
-      - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@0.24.0
-        with:
-          image-ref: ${{ env.NAMESPACE }}/${{ needs.meta.outputs.image }}:${{ needs.meta.outputs.version }}
-          format: 'sarif'
-          output: trivy-${{ needs.meta.outputs.image }}-${{ needs.meta.outputs.version }}.sarif
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH,MEDIUM'
-
-      - name: Upload Trivy scan results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: trivy-${{ needs.meta.outputs.image }}-${{ needs.meta.outputs.version }}.sarif
+          name: sbom-${{ matrix.image }}-${{ matrix.version }}
+          path: sbom-${{ matrix.image }}-${{ matrix.version }}.spdx.json

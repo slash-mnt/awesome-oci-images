@@ -1,0 +1,27 @@
+version: 2
+updates:
+  # One entry per image directory.
+  - package-ecosystem: docker
+    directories:
+      - /krar
+    schedule:
+      interval: daily
+    labels:
+      - dependencies
+      - base-image
+    commit-message:
+      prefix: "build(deps)"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "ci(deps)"
