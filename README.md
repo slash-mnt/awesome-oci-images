@@ -43,6 +43,13 @@ Each image has its own folder containing a:
 
 > If a specific image is missing documentation, see the corresponding folder or open an issue to request it.
 
+### Available images
+
+| Image | Description |
+|---|---|
+| [krar](krar/README.md) | Scheduled rollouts and image digest drift detection |
+| [kret](kret/README.md) | Deletion of resources whose TTL has expired |
+
 ---
 
 ## Usage

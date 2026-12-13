@@ -1,0 +1,21 @@
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+
+# Install binaries as root (build phase)
+RUN apk upgrade --no-cache && \
+    apk add --no-cache bash kubectl jq && \
+    addgroup -S kret && \
+    adduser -S -G kret kret
+
+WORKDIR /src
+
+ENV KRET_DRY_RUN=true \
+    KRET_LABEL_DOMAIN=kret.slash-mnt.com
+
+COPY ./run.sh /src/run.sh
+
+RUN chmod 0755 /src/run.sh
+
+# Drop privileges
+USER kret
+
+ENTRYPOINT ["/src/run.sh"]
