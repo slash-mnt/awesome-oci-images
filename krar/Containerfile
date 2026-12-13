@@ -1,11 +1,8 @@
-FROM alpine:3.22
-
-# Enable community repository
-RUN echo "https://dl-cdn.alpinelinux.org/alpine/v3.22/community" >> /etc/apk/repositories
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Install binaries as root (build phase)
-RUN apk upgrade && \
-    apk add --update --no-cache bash curl skopeo kubectl jq && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache bash curl skopeo kubectl jq && \
     addgroup -S krar && \
     adduser -S -G krar krar
 
