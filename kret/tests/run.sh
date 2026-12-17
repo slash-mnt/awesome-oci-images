@@ -10,6 +10,11 @@ KRET="${1:-${HERE}/../run.sh}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
+# Inside the image: check it before mocking its tools.
+if [[ "${KRET}" == /src/run.sh ]]; then
+  bash "${HERE}/image.sh" "${KRET}" || { echo "Image checks failed."; exit 1; }
+fi
+
 export FIXTURES="${HERE}/fixtures"
 export CALLS="${WORK}/calls"
 export WEBHOOK_BODY="${WORK}/webhook"
