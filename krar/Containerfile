@@ -1,26 +1,56 @@
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# Go tools are built from source with the latest Go and cross-compiled.
+# Not pinned by digest on purpose: each rebuild gets the latest Go fixes.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine3.25 AS go
+RUN apk add --no-cache git
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOOS=$TARGETOS GOARCH=$TARGETARCH GOTOOLCHAIN=local
+WORKDIR /build
 
-# Install binaries as root (build phase)
-RUN apk upgrade --no-cache && \
-    apk add --no-cache bash curl skopeo kubectl jq && \
-    addgroup -S krar && \
-    adduser -S -G krar krar
+FROM go AS skopeo
+ARG SKOPEO_SERIES=1.25
+ARG GO_UPGRADES="golang.org/x/net golang.org/x/crypto golang.org/x/text github.com/go-jose/go-jose/v4"
+COPY build/build-skopeo.sh /usr/local/bin/
+RUN OUT=/out/skopeo build-skopeo.sh
+
+FROM go AS kubectl
+ARG KUBECTL_SERIES=1.37
+ARG GO_UPGRADES="golang.org/x/net golang.org/x/crypto golang.org/x/text"
+COPY build/build-kubectl.sh /usr/local/bin/
+RUN OUT=/out/kubectl build-kubectl.sh
+
+# Minimal root filesystem: no package manager, no OpenSSL.
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS rootfs
+RUN set -eu; \
+    mkdir -p /rootfs; \
+    apk add --no-cache --root /rootfs --initdb --no-scripts \
+      --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories \
+      alpine-baselayout alpine-release busybox busybox-binsh bash jq ca-certificates-bundle; \
+    /rootfs/bin/busybox --list-full | while read -r applet; do \
+      [ -e "/rootfs/${applet}" ] || ln -s /bin/busybox "/rootfs/${applet}"; \
+    done; \
+    echo 'krar:x:65532:65532:krar:/tmp:/sbin/nologin' >> /rootfs/etc/passwd; \
+    echo 'krar:x:65532:' >> /rootfs/etc/group
+
+FROM scratch
+
+COPY --from=rootfs /rootfs/ /
+COPY --from=skopeo /out/skopeo /usr/local/bin/skopeo
+COPY --from=kubectl /out/kubectl /usr/local/bin/kubectl
+# Owned by root, not writable by the runtime user.
+COPY --chmod=0555 ./run.sh /src/run.sh
 
 WORKDIR /src
 
-ENV KRAR_NAMESPACES_ALL=true \
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/tmp \
+    KRAR_NAMESPACES_ALL=true \
     KRAR_MODE=rollout \
     KRAR_DRY_RUN=false \
     KRAR_LABEL_DOMAIN=krar.slash-mnt.com \
     KRAR_LABEL_NAME=rollout-policy
 
-COPY ./run.sh /src/run.sh
-
-# Ensure the non-root user can execute the script
-RUN chown -R krar:krar /src && \
-    chmod +x /src/run.sh
-
-# Drop privileges
-USER krar
+# Numeric user, so that runAsNonRoot can be enforced.
+USER 65532:65532
 
 CMD ["/src/run.sh"]

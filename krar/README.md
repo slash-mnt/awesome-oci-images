@@ -185,7 +185,7 @@ docker run --rm slashmnt/krar:<version> --help
 #### Force rollout for all label-selected workloads once per month
 
 ```
-docker run --rm slasmnt/krar:1.0.0 \
+docker run --rm slashmnt/krar:1.0.0 \
   --resources "deployments,daemonsets,statefulsets" \
   --label-domain "krar.slash-mnt.com" \
   --label-name "rollout-policy" \
@@ -206,7 +206,7 @@ docker run --rm slashmnt/krar:1.0.0 \
 #### Smart mode: detect drift without restarting
 
 ```
-docker run --rm slasmnt/krar:1.0.0 \
+docker run --rm slashmnt/krar:1.0.0 \
   --mode smart \
   --resources "deployments" \
   --label-domain "krar.slash-mnt.com" \
@@ -227,7 +227,7 @@ No rollout occurs.
 #### Smart mode: detect drift and restart automatically
 
 ```
-docker run --rm slasmnt/krar:1.0.0 \
+docker run --rm slashmnt/krar:1.0.0 \
   --mode smart \
   --smart-restart \
   --resources "deployments" \
@@ -266,7 +266,7 @@ spec:
           serviceAccountName: krar
           containers:
             - name: krar
-              image: docker.io/slasmnt/krar:1.0.0
+              image: docker.io/slashmnt/krar:1.0.0
               env:
                 - name: KRAR_RESOURCES
                   value: "deployments,daemonsets,statefulsets"
@@ -328,7 +328,7 @@ spec:
           serviceAccountName: krar
           containers:
             - name: krar
-              image: docker.io/slasmnt/krar:1.0.0
+              image: docker.io/slashmnt/krar:1.0.0
               env:
                 - name: KRAR_RESOURCES
                   value: "deployments,statefulsets"
@@ -386,7 +386,7 @@ spec:
           serviceAccountName: krar
           containers:
             - name: krar
-              image: docker.io/slasmnt/krar:1.0.0
+              image: docker.io/slashmnt/krar:1.0.0
               env:
                 - name: KRAR_RESOURCES
                   value: "deployments"
@@ -479,8 +479,57 @@ Tagging logic ensures:
 Example:
 
 ```
-docker.io/slasmnt/krar:1.0.0
-docker.io/slasmnt/krar:latest   # if 1.0.0 is highest version
+docker.io/slashmnt/krar:1.0.0
+docker.io/slashmnt/krar:latest   # if 1.0.0 is highest version
+```
+
+## Security
+
+The image is built to minimize its attack surface:
+
+* `kubectl` and `skopeo` are built from source with the latest Go release, as
+  static binaries (`skopeo` without GnuPG). Each rebuild takes the latest patch
+  release of the series set in the `Containerfile` (`KUBECTL_SERIES`,
+  `SKOPEO_SERIES`).
+* No package manager, no OpenSSL, no curl in the final image: only busybox,
+  bash, jq, CA certificates and the two binaries.
+* Runs as the numeric user `65532`. Image files, including the script, are
+  owned by root and read-only.
+* Scanned before publishing and every day after (see the repository's
+  `SECURITY.md`).
+
+Recommended security context, with a writable `/tmp` (`HOME` points to it):
+
+```yaml
+spec:
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: krar
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+```
+
+Prefer `KRAR_REGISTRY_AUTHFILE` (mounted secret) over `KRAR_REGISTRY_CREDS`:
+inline credentials end up on the `skopeo` command line.
+
+Smoke tests of the image (run by the CI inside the built image):
+
+```
+./tests/run.sh /src/run.sh
 ```
 
 ## Development & Testing
@@ -518,7 +567,7 @@ Test smart mode with auto-restart:
 
 * Prefer namespaces-specific selection in multi-tenant clusters
 * Avoid mutable tags (latest) unless needed — but krar helps mitigate risks
-* Run in read-only filesystem mode if desired (except temporary YAML file)
+* Run with a read-only root filesystem and an `emptyDir` on `/tmp` (see [Security](#security))
 * Use --dry-run for debugging your label strategy
 
 ## License
