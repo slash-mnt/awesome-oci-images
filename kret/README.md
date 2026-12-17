@@ -19,7 +19,7 @@ Typical use cases:
 * Protected namespaces (system namespaces by default), never deleted nor emptied
 * Namespace scoping, configurable resource types
 * Optional webhook summary (Slack-compatible)
-* Non-root, multi-arch (`linux/amd64`, `linux/arm64`)
+* Minimal, non-root, multi-arch (`linux/amd64`, `linux/arm64`), see [Security](#security)
 
 ## Labels & annotation
 
@@ -150,6 +150,8 @@ spec:
           serviceAccountName: kret
           securityContext:
             runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
           containers:
             - name: kret
               image: docker.io/slashmnt/kret:<version>
@@ -160,8 +162,15 @@ spec:
                   value: "default,kube-system,kube-public,kube-node-lease,kret"
               securityContext:
                 allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
                 capabilities:
                   drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}
 ```
 
 Start with `KRET_DRY_RUN=true` and read the job logs before enabling deletion.
@@ -177,6 +186,16 @@ Start with `KRET_DRY_RUN=true` and read the job logs before enabling deletion.
 [2027-01-01T00:00:00Z] Summary: 1 expired (dry-run), 0 failed, 1 active
 ```
 
+## Security
+
+* `kubectl` is built from source with the latest Go release, as a static
+  binary. Each rebuild takes the latest patch release of `KUBECTL_SERIES`
+  (set in the `Containerfile`).
+* No package manager and no curl in the final image: busybox, bash, jq,
+  CA certificates, `ssl_client` (HTTPS for the webhook) and kubectl.
+* Runs as the numeric user `65532`. Image files, including the script, are
+  owned by root and read-only. `/tmp` (also `HOME`) is the only path written.
+
 ## Development & Testing
 
 The tests mock `kubectl` and `wget`, no cluster is needed:
@@ -185,7 +204,8 @@ The tests mock `kubectl` and `wget`, no cluster is needed:
 ./tests/run.sh
 ```
 
-The CI runs them inside the built image before scanning and publishing it.
+The CI runs them inside the built image, with the image checks of
+`tests/image.sh`, before scanning and publishing it.
 
 ## License
 

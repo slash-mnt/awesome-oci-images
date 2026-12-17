@@ -1,21 +1,47 @@
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# kubectl is built from source with the latest Go and cross-compiled.
+# Not pinned by digest on purpose: each rebuild gets the latest Go fixes.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine3.25 AS go
+RUN apk add --no-cache git
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOOS=$TARGETOS GOARCH=$TARGETARCH GOTOOLCHAIN=local
+WORKDIR /build
 
-# Install binaries as root (build phase)
-RUN apk upgrade --no-cache && \
-    apk add --no-cache bash kubectl jq && \
-    addgroup -S kret && \
-    adduser -S -G kret kret
+FROM go AS kubectl
+ARG KUBECTL_SERIES=1.37
+ARG GO_UPGRADES="golang.org/x/net golang.org/x/crypto golang.org/x/text"
+COPY build/build-kubectl.sh /usr/local/bin/
+RUN OUT=/out/kubectl build-kubectl.sh
+
+# Minimal root filesystem: no package manager.
+# ssl_client (OpenSSL) is kept for HTTPS webhooks with busybox wget.
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS rootfs
+RUN set -eu; \
+    mkdir -p /rootfs; \
+    apk add --no-cache --root /rootfs --initdb --no-scripts \
+      --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories \
+      alpine-baselayout alpine-release busybox busybox-binsh bash jq ca-certificates-bundle ssl_client; \
+    /rootfs/bin/busybox --list-full | while read -r applet; do \
+      [ -e "/rootfs/${applet}" ] || ln -s /bin/busybox "/rootfs/${applet}"; \
+    done; \
+    echo 'kret:x:65532:65532:kret:/tmp:/sbin/nologin' >> /rootfs/etc/passwd; \
+    echo 'kret:x:65532:' >> /rootfs/etc/group
+
+FROM scratch
+
+COPY --from=rootfs /rootfs/ /
+COPY --from=kubectl /out/kubectl /usr/local/bin/kubectl
+# Owned by root, not writable by the runtime user.
+COPY --chmod=0555 ./run.sh /src/run.sh
 
 WORKDIR /src
 
-ENV KRET_DRY_RUN=true \
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/tmp \
+    KRET_DRY_RUN=true \
     KRET_LABEL_DOMAIN=kret.slash-mnt.com
 
-COPY ./run.sh /src/run.sh
-
-RUN chmod 0755 /src/run.sh
-
-# Drop privileges
-USER kret
+# Numeric user, so that runAsNonRoot can be enforced.
+USER 65532:65532
 
 ENTRYPOINT ["/src/run.sh"]
