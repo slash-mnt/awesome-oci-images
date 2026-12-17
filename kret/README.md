@@ -188,9 +188,10 @@ Start with `KRET_DRY_RUN=true` and read the job logs before enabling deletion.
 
 ## Security
 
-* `kubectl` is built from source with the latest Go release, as a static
-  binary. Each rebuild takes the latest patch release of `KUBECTL_SERIES`
-  (set in the `Containerfile`).
+* `kubectl` is copied from the Docker Hardened Image `dhi.io/kubectl`
+  (`KUBECTL_IMAGE` in the `Containerfile`). Each rebuild takes its latest patch
+  release. Building the image requires `docker login dhi.io` with a Docker
+  account.
 * No package manager and no curl in the final image: busybox, bash, jq,
   CA certificates, `ssl_client` (HTTPS for the webhook) and kubectl.
 * Runs as the numeric user `65532`. Image files, including the script, are
